@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Tokyo
+      POSTGRES_USER: ${POSTGRES_USER:-tarupos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-tarupos}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tarupos} -d ${POSTGRES_DB:-tarupos}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  s3-config:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrator
+    restart: "no"
+    command: ["node", "scripts/generate-seaweedfs-config.mjs"]
+    environment:
+      NODE_ENV: production
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set in .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set in .env}
+      S3_CONFIG_OUTPUT: /s3-config/s3.json
+    volumes:
+      - seaweedfs_config:/s3-config
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    restart: unless-stopped
+    command: >
+      server
+      -dir=/data
+      -filer
+      -s3
+      -s3.port=8333
+      -s3.config=/etc/seaweedfs/s3.json
+    volumes:
+      - seaweedfs_data:/data
+      - seaweedfs_config:/etc/seaweedfs:ro
+    depends_on:
+      s3-config:
+        condition: service_completed_successfully
+
+  db-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrator
+    restart: "no"
+    command: ["node", "scripts/db-migrate.mjs"]
+    environment:
+      TZ: Asia/Tokyo
+      DATABASE_URL: postgres://${POSTGRES_USER:-tarupos}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-tarupos}
+      MIGRATIONS_DIR: /app/server/db/migrations
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    restart: unless-stopped
+    ports:
+      - "${PORTAL_BIND_HOST:-127.0.0.1}:${PORTAL_PORT:-30505}:3000"
+    environment:
+      TZ: Asia/Tokyo
+      NODE_ENV: production
+      NITRO_HOST: 0.0.0.0
+      NITRO_PORT: 3000
+      NUXT_PUBLIC_APP_URL: ${NUXT_PUBLIC_APP_URL:-http://localhost:30505}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:30505}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET must be set in .env}
+      OAUTH_TOKEN_PEPPER: ${OAUTH_TOKEN_PEPPER:-}
+      DATABASE_URL: postgres://${POSTGRES_USER:-tarupos}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-tarupos}
+      S3_ENDPOINT: http://seaweedfs:8333
+      S3_REGION: us-east-1
+      S3_BUCKET: ${S3_BUCKET:-tarupos-assets}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set in .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_started
+
+volumes:
+  pg_data:
+  seaweedfs_data:
+  seaweedfs_config:

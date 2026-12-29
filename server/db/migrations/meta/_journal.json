@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798345188778,
+      "tag": "0000_init_tarupos_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798353670217,
+      "tag": "0001_magical_beast",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798555402796,
+      "tag": "0002_broad_robin_chapel",
+      "breakpoints": true
+    }
+  ]
+}
