@@ -6,6 +6,7 @@ import {
   paymentLinkTypeSchema,
   paymentMethodTypeSchema,
 } from './masterValidationSchemas'
+import { isForbiddenItemBarcodeId } from './reservationCode'
 import { uuidSchema } from './validationSchemas'
 
 const CONTROL_CHARS_REGEX = /[\x00-\x1f\x7f]/
@@ -49,7 +50,17 @@ const pushDepartmentSchema = z.object({
 const pushItemSchema = z.object({
   id: uuidSchema,
   barcodeId: z
-    .union([z.literal(''), z.string().trim().regex(BARCODE_ID_REGEX)])
+    .union([
+      z.literal(''),
+      z
+        .string()
+        .trim()
+        .regex(BARCODE_ID_REGEX)
+        .refine(
+          v => !isForbiddenItemBarcodeId(v),
+          '17 文字のバーコード ID は特殊用途専用のため登録できません。',
+        ),
+    ])
     .nullable()
     .optional()
     .transform(v => (v === '' ? null : v)),

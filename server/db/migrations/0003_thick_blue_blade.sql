@@ -1,0 +1,1 @@
+ALTER TABLE "common_settings" ADD COLUMN "payment_server_endpoint" text;

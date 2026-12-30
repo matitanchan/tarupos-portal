@@ -1,4 +1,10 @@
 import { z } from 'zod'
+import {
+  MAX_RESERVATION_QTY_PER_SKU,
+  MAX_RESERVATION_TOTAL_QTY,
+  isForbiddenItemBarcodeId,
+  isValidReservationCode,
+} from './reservationCode'
 import { uuidSchema } from './validationSchemas'
 
 const CONTROL_CHARS_REGEX = /[\x00-\x1f\x7f]/
@@ -143,6 +149,10 @@ export const itemCreateSchema = z.object({
         .regex(
           BARCODE_ID_REGEX,
           'バーコード ID は半角英数字・記号（._-）（1〜64文字）で入力してください。',
+        )
+        .refine(
+          v => !isForbiddenItemBarcodeId(v),
+          '17 文字のバーコード ID は特殊用途専用のため登録できません。',
         ),
     ])
     .nullable()
@@ -170,6 +180,10 @@ export const itemUpdateSchema = z.object({
         .regex(
           BARCODE_ID_REGEX,
           'バーコード ID は半角英数字・記号（._-）（1〜64文字）で入力してください。',
+        )
+        .refine(
+          v => !isForbiddenItemBarcodeId(v),
+          '17 文字のバーコード ID は特殊用途専用のため登録できません。',
         ),
     ])
     .nullable()
@@ -357,6 +371,36 @@ const optionalDiscordWebhookUrlSchema = z
   .optional()
   .transform(v => (v === '' || v === undefined ? null : v))
 
+const CONTROL_CHAR_OR_WHITESPACE_REGEX = /[\x00-\x1f\x7f\s]/
+const LOOPBACK_WS_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+export const optionalPaymentServerEndpointSchema = z
+  .union([
+    z.literal(''),
+    z
+      .string()
+      .max(512, '決済端末サーバーエンドポイントは 512 文字以内で入力してください。')
+      .refine(
+        v => !CONTROL_CHAR_OR_WHITESPACE_REGEX.test(v),
+        '決済端末サーバーエンドポイントに制御文字や空白は使用できません。',
+      )
+      .refine((v) => {
+        try {
+          const parsed = new URL(v)
+          if (parsed.username || parsed.password) return false
+          const protocol = parsed.protocol.toLowerCase()
+          if (protocol === 'wss:') return parsed.hostname.length > 0
+          if (protocol === 'ws:') return LOOPBACK_WS_HOSTS.has(parsed.hostname.toLowerCase())
+          return false
+        } catch {
+          return false
+        }
+      }, '決済端末サーバーエンドポイントは wss:// 形式（開発環境のみ ws://localhost 等）で入力してください。'),
+  ])
+  .nullable()
+  .optional()
+  .transform(v => (v === '' || v === undefined ? null : v))
+
 const SELF_CHECKOUT_PATTERN_REGEX = /^[LR]{1,20}$/
 
 export const commonSettingsPutSchema = z.object({
@@ -385,6 +429,7 @@ export const commonSettingsPutSchema = z.object({
   discordWebhookInspection: optionalDiscordWebhookUrlSchema,
   discordWebhookOther: optionalDiscordWebhookUrlSchema,
   discordNotifyReceiptDsl: z.boolean().default(false),
+  paymentServerEndpoint: optionalPaymentServerEndpointSchema,
 })
 
 export const customerDisplaySettingsPutSchema = z.object({
@@ -403,4 +448,72 @@ export const customerDisplaySettingsPutSchema = z.object({
     .default(0),
   mediaOrder: z.array(uuidSchema).max(20).optional(),
   acceptanceOrder: z.array(uuidSchema).max(10).optional(),
+})
+
+export const reservationItemInputSchema = z.object({
+  itemId: uuidSchema,
+  quantity: z
+    .number()
+    .int('個数は整数で指定してください。')
+    .min(1, '1 SKU あたりの個数は 1 以上で指定してください。')
+    .max(MAX_RESERVATION_QTY_PER_SKU, `1 SKU あたりの個数は ${MAX_RESERVATION_QTY_PER_SKU} 以下で指定してください。`),
+})
+
+export const reservationItemsArraySchema = z
+  .array(reservationItemInputSchema)
+  .min(1, '取り置き商品を 1 点以上選択してください。')
+  .max(200, '1 取り置きあたりの商品種別は 200 件以下にしてください。')
+  .superRefine((itemsList, ctx) => {
+    const seen = new Set<string>()
+    let total = 0
+    for (let i = 0; i < itemsList.length; i++) {
+      const entry = itemsList[i]!
+      if (seen.has(entry.itemId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [i, 'itemId'],
+          message: '同じ商品が重複して選択されています。',
+        })
+      }
+      seen.add(entry.itemId)
+      total += entry.quantity
+    }
+    if (total > MAX_RESERVATION_TOTAL_QTY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [],
+        message: `取り置き商品の合計個数は ${MAX_RESERVATION_TOTAL_QTY} 個以下にしてください（1,000 個以上は不可）。`,
+      })
+    }
+  })
+
+export const reservationCreateSchema = z.object({
+  eventId: uuidSchema,
+  customerName: singleLineText(1, 100, '受け取り者名を入力してください。'),
+  items: reservationItemsArraySchema,
+})
+
+export const reservationUpdateSchema = z.object({
+  eventId: uuidSchema.optional(),
+  customerName: singleLineText(1, 100, '受け取り者名を入力してください。').optional(),
+  items: reservationItemsArraySchema.optional(),
+  status: z.enum(['pending', 'fulfilled']).optional(),
+})
+
+export const reservationFulfillPushSchema = z.object({
+  storeId: uuidSchema,
+  fulfillments: z
+    .array(
+      z.object({
+        reservationId: uuidSchema,
+        reservationCode: z
+          .string()
+          .trim()
+          .refine(isValidReservationCode, '取り置きバーコードの形式またはチェックディジットが不正です。'),
+        fulfilledAt: z.string().datetime(),
+        transactionId: z.string().trim().max(128).nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(100),
 })

@@ -40,6 +40,7 @@ const navGroups = computed(() => {
               items: [
                 { to: '/menu-keys', label: 'メニューキー配置', icon: 'inventory' as const },
                 { to: '/discounts', label: '割引・キャッシュレス値引き', icon: 'tax' as const },
+                { to: '/reservations', label: '取り置き管理', icon: 'masters' as const },
                 { to: '/customer-display', label: 'カスタマーディスプレイ', icon: 'dashboard' as const },
               ],
             },

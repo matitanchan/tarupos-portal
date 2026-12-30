@@ -17,6 +17,7 @@ const { mockMode, initMockModeFromStorage, setMockMode } = usePortalSession()
 const liveCommonForm = reactive({
   autoLogoutValue: '0',
   selfCheckoutUnlockPattern: 'LRL',
+  paymentServerEndpoint: '',
   discordWebhookStaffCall: '',
   discordWebhookError: '',
   discordWebhookTransaction: '',
@@ -201,6 +202,7 @@ const loadLiveCommonSettings = async () => {
         discordWebhookInspection: string | null
         discordWebhookOther: string | null
         discordNotifyReceiptDsl: boolean
+        paymentServerEndpoint?: string | null
       }
     }>('/api/common-settings')
     const cs = res.commonSettings
@@ -208,6 +210,7 @@ const loadLiveCommonSettings = async () => {
     liveCommonForm.selfCheckoutUnlockPattern = /^[LR]{1,20}$/.test(cs.selfCheckoutUnlockPattern || '')
       ? cs.selfCheckoutUnlockPattern
       : 'LRL'
+    liveCommonForm.paymentServerEndpoint = cs.paymentServerEndpoint || ''
     liveCommonForm.discordWebhookStaffCall = cs.discordWebhookStaffCall || ''
     liveCommonForm.discordWebhookError = cs.discordWebhookError || ''
     liveCommonForm.discordWebhookTransaction = cs.discordWebhookTransaction || ''
@@ -239,6 +242,7 @@ const handleSaveLiveCommonSettings = async () => {
         discordWebhookInspection: liveCommonForm.discordWebhookInspection.trim() || null,
         discordWebhookOther: liveCommonForm.discordWebhookOther.trim() || null,
         discordNotifyReceiptDsl: liveCommonForm.discordNotifyReceiptDsl,
+        paymentServerEndpoint: liveCommonForm.paymentServerEndpoint.trim() || null,
       },
     })
     liveCommonNotice.value = '共通運用設定を保存しました（POS 端末へ自動同期されます）。'
@@ -854,6 +858,19 @@ const downloadJson = () => {
               </button>
             </div>
           </div>
+        </div>
+
+        <div class="space-y-2 border-t pt-3">
+          <label class="block text-xs font-semibold text-slate-800">決済端末サーバーエンドポイント（WebSocket URL）</label>
+          <input
+            v-model="liveCommonForm.paymentServerEndpoint"
+            type="text"
+            placeholder="wss://payment.example.com/ws"
+            class="h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs"
+          >
+          <p class="text-[11px] text-slate-500">
+            Stripe / Square 決済端末サーバーの WebSocket エンドポイント（<code class="font-mono">wss://...</code>、開発環境のみ <code class="font-mono">ws://localhost:...</code>）。各レジの端末 ID や API キー（下の暗号化ボルト）は個別に保持されます。空欄保存で未設定にクリアできます（未設定レジからの同期では既存値は消えません）。
+          </p>
         </div>
 
         <div class="space-y-2 border-t pt-3">

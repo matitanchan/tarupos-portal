@@ -22,6 +22,20 @@
       "when": 1798555402796,
       "tag": "0002_broad_robin_chapel",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798561592658,
+      "tag": "0003_thick_blue_blade",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798633884584,
+      "tag": "0004_gigantic_slyde",
+      "breakpoints": true
     }
   ]
 }

@@ -507,6 +507,7 @@ export const commonSettings = pgTable('common_settings', {
   discordWebhookInspection: text('discord_webhook_inspection'),
   discordWebhookOther: text('discord_webhook_other'),
   discordNotifyReceiptDsl: boolean('discord_notify_receipt_dsl').notNull().default(false),
+  paymentServerEndpoint: text('payment_server_endpoint'),
   version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -801,3 +802,48 @@ export const digitalDlSettings = pgTable('digital_dl_settings', {
   lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
+
+export const reservations = pgTable(
+  'reservations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'cascade' }),
+    eventId: uuid('event_id')
+      .notNull()
+      .references(() => events.id, { onDelete: 'cascade' }),
+    reservationCode: text('reservation_code').notNull().unique(),
+    customerName: text('customer_name').notNull(),
+    status: text('status').notNull().default('pending'), // 'pending' | 'fulfilled'
+    fulfilledAt: timestamp('fulfilled_at', { withTimezone: true }),
+    fulfilledTransactionId: text('fulfilled_transaction_id'),
+    version: integer('version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  table => [index('reservations_user_store_event_idx').on(table.userId, table.storeId, table.eventId)],
+)
+
+export const reservationItems = pgTable(
+  'reservation_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    reservationId: uuid('reservation_id')
+      .notNull()
+      .references(() => reservations.id, { onDelete: 'cascade' }),
+    itemId: uuid('item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  table => [
+    index('reservation_items_res_idx').on(table.reservationId),
+    uniqueIndex('reservation_items_res_item_uidx').on(table.reservationId, table.itemId),
+  ],
+)

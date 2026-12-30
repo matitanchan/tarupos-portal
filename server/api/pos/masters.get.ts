@@ -4,12 +4,14 @@ import {
   createDrizzleAccountMasterRepository,
   createDrizzleStoreMasterRepository,
 } from '../../db/masterRepositories'
+import { createDrizzleReservationRepository } from '../../db/reservationRepository'
 import {
   getCommonSettingsForUser,
   listActiveTaxRatesForUser,
 } from '../../db/taxAndCommonRepository'
 import { getCustomerDisplayForUser } from '../../services/customerDisplayService'
 import { computePosMastersEtag } from '../../services/posMasterPushService'
+import { listReservationsForUser } from '../../services/reservationService'
 import { buildPosMastersPayload } from '../../services/storeMasterService'
 import { assertValidUuid } from '../../services/validationSchemas'
 import { toH3Error } from '../../utils/httpError'
@@ -29,13 +31,15 @@ export default defineEventHandler(async (event) => {
     const accountRepo = createDrizzleAccountMasterRepository()
     const storeRepo = createDrizzleStoreMasterRepository()
     const cdRepo = createDrizzleCustomerDisplayRepository()
-    const [basePayload, taxRates, commonSettings, digitalDlSettings, customerDisplay] =
+    const reservationRepo = createDrizzleReservationRepository()
+    const [basePayload, taxRates, commonSettings, digitalDlSettings, customerDisplay, reservations] =
       await Promise.all([
         buildPosMastersPayload(accountRepo, storeRepo, authUser.userId, storeId),
         listActiveTaxRatesForUser(authUser.userId),
         getCommonSettingsForUser(authUser.userId),
         getOrInitDigitalDlSettings(authUser.userId),
         getCustomerDisplayForUser(cdRepo, authUser.userId, storeId),
+        listReservationsForUser(reservationRepo, authUser.userId, storeId),
       ])
     const payload = {
       ...basePayload,
@@ -51,6 +55,7 @@ export default defineEventHandler(async (event) => {
       storeMasters: {
         ...basePayload.storeMasters,
         customerDisplay,
+        reservations,
       },
     }
     const etag = computePosMastersEtag(payload)

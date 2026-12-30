@@ -22,6 +22,7 @@ export interface CommonSettingsDto {
   discordWebhookInspection: string | null
   discordWebhookOther: string | null
   discordNotifyReceiptDsl: boolean
+  paymentServerEndpoint: string | null
   digitalDlExpireDays?: number
   digitalDlMaxDownloads?: number
   version: number
@@ -37,7 +38,22 @@ export const DEFAULT_COMMON_SETTINGS: Omit<CommonSettingsDto, 'updatedAt'> = {
   discordWebhookInspection: null,
   discordWebhookOther: null,
   discordNotifyReceiptDsl: false,
+  paymentServerEndpoint: null,
   version: 1,
+}
+
+export function resolvePaymentServerEndpointForUpsert(params: {
+  existingValue: string | null
+  incomingValue: string | null | undefined
+  preserveIfNull: boolean
+}): string | null {
+  if (params.incomingValue === undefined) {
+    return params.existingValue
+  }
+  if (params.incomingValue === null) {
+    return params.preserveIfNull ? params.existingValue : null
+  }
+  return params.incomingValue
 }
 
 export async function listActiveTaxRatesForUser(userId: string): Promise<TaxRateDto[]> {
@@ -211,6 +227,7 @@ export async function getCommonSettingsForUser(userId: string): Promise<CommonSe
     discordWebhookInspection: row.discordWebhookInspection,
     discordWebhookOther: row.discordWebhookOther,
     discordNotifyReceiptDsl: row.discordNotifyReceiptDsl,
+    paymentServerEndpoint: row.paymentServerEndpoint ?? null,
     version: row.version,
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -227,6 +244,10 @@ export async function upsertCommonSettingsForUser(
     discordWebhookInspection: string | null
     discordWebhookOther: string | null
     discordNotifyReceiptDsl: boolean
+    paymentServerEndpoint?: string | null
+  },
+  options?: {
+    preservePaymentServerEndpointIfNull?: boolean
   },
 ): Promise<CommonSettingsDto> {
   const db = getDb()
@@ -237,6 +258,11 @@ export async function upsertCommonSettingsForUser(
     .where(eq(commonSettings.userId, userId))
     .limit(1)
   const nextVersion = existing ? existing.version + 1 : 1
+  const nextPaymentServerEndpoint = resolvePaymentServerEndpointForUpsert({
+    existingValue: existing?.paymentServerEndpoint ?? null,
+    incomingValue: input.paymentServerEndpoint,
+    preserveIfNull: options?.preservePaymentServerEndpointIfNull ?? false,
+  })
 
   const [saved] = await db
     .insert(commonSettings)
@@ -250,6 +276,7 @@ export async function upsertCommonSettingsForUser(
       discordWebhookInspection: input.discordWebhookInspection,
       discordWebhookOther: input.discordWebhookOther,
       discordNotifyReceiptDsl: input.discordNotifyReceiptDsl,
+      paymentServerEndpoint: nextPaymentServerEndpoint,
       version: nextVersion,
       createdAt: now,
       updatedAt: now,
@@ -265,6 +292,7 @@ export async function upsertCommonSettingsForUser(
         discordWebhookInspection: input.discordWebhookInspection,
         discordWebhookOther: input.discordWebhookOther,
         discordNotifyReceiptDsl: input.discordNotifyReceiptDsl,
+        paymentServerEndpoint: nextPaymentServerEndpoint,
         version: nextVersion,
         updatedAt: now,
       },
@@ -280,6 +308,7 @@ export async function upsertCommonSettingsForUser(
     discordWebhookInspection: saved!.discordWebhookInspection,
     discordWebhookOther: saved!.discordWebhookOther,
     discordNotifyReceiptDsl: saved!.discordNotifyReceiptDsl,
+    paymentServerEndpoint: saved!.paymentServerEndpoint ?? null,
     version: saved!.version,
     updatedAt: saved!.updatedAt.toISOString(),
   }

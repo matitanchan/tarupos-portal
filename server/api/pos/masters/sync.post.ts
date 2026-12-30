@@ -4,6 +4,7 @@ import {
   createDrizzleAccountMasterRepository,
   createDrizzleStoreMasterRepository,
 } from '../../../db/masterRepositories'
+import { createDrizzleReservationRepository } from '../../../db/reservationRepository'
 import {
   getCommonSettingsForUser,
   listActiveTaxRatesForUser,
@@ -16,6 +17,7 @@ import {
 } from '../../../services/customerDisplayService'
 import { posMasterPushSchema } from '../../../services/posMasterPushSchema'
 import { applyPosMasterPush, computePosMastersEtag } from '../../../services/posMasterPushService'
+import { listReservationsForUser } from '../../../services/reservationService'
 import { parseWithValidation } from '../../../services/validationSchemas'
 import { toH3Error } from '../../../utils/httpError'
 import { requireAuthUser } from '../../../utils/requireAuth'
@@ -42,7 +44,11 @@ export default defineEventHandler(async (event) => {
       await replaceTaxRatesFromPosPush(authUser.userId, validated.accountMasters.taxRates)
     }
     if (validated.accountMasters.commonSettings) {
-      await upsertCommonSettingsForUser(authUser.userId, validated.accountMasters.commonSettings)
+      await upsertCommonSettingsForUser(
+        authUser.userId,
+        validated.accountMasters.commonSettings,
+        { preservePaymentServerEndpointIfNull: true },
+      )
     }
     if (validated.storeMasters.customerDisplay) {
       await updateCustomerDisplaySettingsForUser(
@@ -53,11 +59,13 @@ export default defineEventHandler(async (event) => {
       )
     }
 
-    const [taxRates, commonSettings, digitalDlSettings, customerDisplay] = await Promise.all([
+    const reservationRepo = createDrizzleReservationRepository()
+    const [taxRates, commonSettings, digitalDlSettings, customerDisplay, reservations] = await Promise.all([
       listActiveTaxRatesForUser(authUser.userId),
       getCommonSettingsForUser(authUser.userId),
       getOrInitDigitalDlSettings(authUser.userId),
       getCustomerDisplayForUser(cdRepo, authUser.userId, validated.storeId),
+      listReservationsForUser(reservationRepo, authUser.userId, validated.storeId),
     ])
     const payload = {
       ...basePayload,
@@ -73,6 +81,7 @@ export default defineEventHandler(async (event) => {
       storeMasters: {
         ...basePayload.storeMasters,
         customerDisplay,
+        reservations,
       },
     }
     const etag = computePosMastersEtag(payload)

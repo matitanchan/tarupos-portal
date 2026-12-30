@@ -258,6 +258,10 @@ const handleDeleteDept = async (id: string) => {
 
 const handleSaveItem = async () => {
   errorMessage.value = null
+  if (itemForm.barcodeId.trim().length === 17) {
+    errorMessage.value = '17 文字のバーコード ID は特殊用途専用のため登録できません。'
+    return
+  }
   isSaving.value = true
   try {
     const body = {
