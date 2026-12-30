@@ -817,6 +817,7 @@ export const reservations = pgTable(
       .notNull()
       .references(() => events.id, { onDelete: 'cascade' }),
     reservationCode: text('reservation_code').notNull().unique(),
+    pickupCode: text('pickup_code').notNull().unique(),
     customerName: text('customer_name').notNull(),
     status: text('status').notNull().default('pending'), // 'pending' | 'fulfilled'
     fulfilledAt: timestamp('fulfilled_at', { withTimezone: true }),

@@ -4,6 +4,7 @@ import {
   MAX_RESERVATION_QTY_PER_SKU,
   MAX_RESERVATION_TOTAL_QTY,
   MAX_RESERVATIONS_PER_STORE,
+  generatePickupCode,
   generateReservationCode,
 } from './reservationCode'
 
@@ -23,6 +24,7 @@ export interface ReservationRecord {
   storeId: string
   eventId: string
   reservationCode: string
+  pickupCode: string
   customerName: string
   status: ReservationStatus
   fulfilledAt: string | null
@@ -39,6 +41,7 @@ export interface ReservationRepository {
   findEventOwned(userId: string, storeId: string, eventId: string): Promise<{ id: string; storeId: string } | null>
   findOwnedItems(userId: string, itemIds: string[]): Promise<Array<{ id: string; name: string }>>
   existsByCode(code: string): Promise<boolean>
+  existsByPickupCode(code: string): Promise<boolean>
   insertReservation(record: ReservationRecord): Promise<ReservationRecord>
   findByIdOwned(userId: string, storeId: string, reservationId: string): Promise<ReservationRecord | null>
   updateReservation(record: ReservationRecord): Promise<ReservationRecord>
@@ -96,6 +99,21 @@ async function allocateUniqueReservationCode(repo: ReservationRepository): Promi
   throw new ServiceError('CONFLICT', '取り置きバーコード番号の採番に失敗しました。もう一度お試しください。')
 }
 
+async function allocateUniquePickupCode(
+  repo: ReservationRepository,
+  reservationCode: string,
+): Promise<string> {
+  const reservedRandomBody = reservationCode.slice(4, 16)
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const candidate = generatePickupCode()
+    if (candidate.slice(4, 16) === reservedRandomBody) continue
+    if (!(await repo.existsByPickupCode(candidate))) {
+      return candidate
+    }
+  }
+  throw new ServiceError('CONFLICT', '受け取り用バーコード番号の採番に失敗しました。もう一度お試しください。')
+}
+
 export async function createReservationForUser(
   repo: ReservationRepository,
   userId: string,
@@ -131,6 +149,7 @@ export async function createReservationForUser(
   }
 
   const reservationCode = await allocateUniqueReservationCode(repo)
+  const pickupCode = await allocateUniquePickupCode(repo, reservationCode)
   const now = new Date().toISOString()
 
   const record: ReservationRecord = {
@@ -139,6 +158,7 @@ export async function createReservationForUser(
     storeId,
     eventId: input.eventId,
     reservationCode,
+    pickupCode,
     customerName: input.customerName.trim(),
     status: 'pending',
     fulfilledAt: null,

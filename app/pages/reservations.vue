@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { copyPickupBarcodeImage } from '~/utils/pickupBarcodeImage'
 
 interface EventItem {
   id: string
@@ -27,6 +28,7 @@ interface ReservationDto {
   storeId: string
   eventId: string
   reservationCode: string
+  pickupCode: string
   customerName: string
   status: 'pending' | 'fulfilled'
   fulfilledAt: string | null
@@ -39,7 +41,11 @@ interface ReservationDto {
 const MAX_QTY_PER_SKU = 99
 const MAX_TOTAL_QTY = 999
 
-const { selectedStoreId } = usePortalSession()
+const { selectedStoreId, liveStores } = usePortalSession()
+
+const currentCircleName = computed(
+  () => liveStores.value.find(s => s.id === selectedStoreId.value)?.storeName || 'サークル',
+)
 
 const events = ref<EventItem[]>([])
 const items = ref<ItemOption[]>([])
@@ -75,8 +81,9 @@ const filteredReservations = computed(() => {
     if (filterStatus.value !== 'all' && r.status !== filterStatus.value) return false
     if (q) {
       const hitName = r.customerName.toLowerCase().includes(q)
-      const hitCode = r.reservationCode.includes(q)
-      if (!hitName && !hitCode) return false
+      const hitResCode = r.reservationCode.includes(q)
+      const hitPickupCode = (r.pickupCode || '').includes(q)
+      if (!hitName && !hitResCode && !hitPickupCode) return false
     }
     return true
   })
@@ -239,6 +246,24 @@ const handleDelete = async (r: ReservationDto) => {
 const sumReservationQty = (r: ReservationDto) =>
   r.items.reduce((sum, item) => sum + item.quantity, 0)
 
+const handleCopyPickupImage = async (r: ReservationDto) => {
+  errorMessage.value = null
+  noticeMessage.value = null
+  try {
+    const result = await copyPickupBarcodeImage({
+      circleName: currentCircleName.value,
+      pickupCode: r.pickupCode,
+    })
+    if (result === 'copied') {
+      noticeMessage.value = `「${r.customerName}」の受け取り用バーコード画像をクリップボードにコピーしました。`
+    } else {
+      noticeMessage.value = `クリップボードへの画像コピーが利用できないため、「${r.customerName}」の受け取り用バーコード画像をダウンロードしました。`
+    }
+  } catch (err: any) {
+    errorMessage.value = err?.message || '受け取り用バーコード画像のコピーに失敗しました。'
+  }
+}
+
 onMounted(() => {
   loadAll()
 })
@@ -254,7 +279,7 @@ watch(selectedStoreId, () => {
     <div>
       <h1 class="text-2xl font-bold tracking-tight text-slate-900">取り置き管理</h1>
       <p class="mt-1 text-sm text-slate-500">
-        受け取りイベント・受け取り者名・取り置き商品（1 SKU 1〜99 個、合計 999 個以下）を登録します。登録時に 2999 始まり 17 桁の予約バーコードが自動採番されます。
+        受け取りイベント・受け取り者名・取り置き商品（1 SKU 1〜99 個、合計 999 個以下）を登録します。登録時に受け取り提示用（2998 始まり・セルフレジ不可）と POS 登録用（2999 始まり・セルフレジ可）の 2 つの 17 桁バーコードが独立採番されます。
       </p>
     </div>
 
@@ -449,14 +474,15 @@ watch(selectedStoreId, () => {
                 <th class="px-3 py-2 font-semibold">状態</th>
                 <th class="px-3 py-2 font-semibold">イベント名</th>
                 <th class="px-3 py-2 font-semibold">受け取り者名</th>
-                <th class="px-3 py-2 font-semibold">予約コード（17桁）</th>
+                <th class="px-3 py-2 font-semibold">受取用コード (2998)</th>
+                <th class="px-3 py-2 font-semibold">POS登録用コード (2999)</th>
                 <th class="px-3 py-2 font-semibold">商品内訳</th>
                 <th class="px-3 py-2 text-right font-semibold">合計</th>
                 <th class="px-3 py-2 text-right font-semibold">操作</th>
               </tr>
             </thead>
             <tbody class="divide-y">
-              <tr v-for="r in filteredReservations" :key="r.id" class="hover:bg-slate-50">
+              <tr v-for="r in filteredReservations" :key="r.id" class="hover:bg-slate-50 align-top">
                 <td class="px-3 py-2 whitespace-nowrap">
                   <span
                     class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold"
@@ -475,21 +501,40 @@ watch(selectedStoreId, () => {
                 <td class="px-3 py-2 font-medium text-slate-900">
                   {{ r.customerName }}
                 </td>
-                <td class="px-3 py-2 font-mono text-slate-700">
+                <td class="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
+                  {{ r.pickupCode }}
+                </td>
+                <td class="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
                   {{ r.reservationCode }}
                 </td>
                 <td class="px-3 py-2">
-                  <ul class="space-y-0.5">
-                    <li v-for="item in r.items" :key="item.id">
-                      {{ item.itemName }}@{{ item.quantity }}
-                    </li>
-                  </ul>
+                  <table class="w-full min-w-[200px] border-collapse border border-slate-200 text-[11px]">
+                    <thead class="bg-slate-50 text-slate-600">
+                      <tr>
+                        <th class="border border-slate-200 px-2 py-1 text-left font-semibold">商品名</th>
+                        <th class="border border-slate-200 px-2 py-1 text-right font-semibold w-14">個数</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="item in r.items" :key="item.id">
+                        <td class="border border-slate-200 px-2 py-1 text-slate-800">{{ item.itemName }}</td>
+                        <td class="border border-slate-200 px-2 py-1 text-right tabular-nums text-slate-800">{{ item.quantity }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </td>
                 <td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">
                   {{ sumReservationQty(r) }} 個
                 </td>
                 <td class="px-3 py-2 text-right whitespace-nowrap">
                   <div class="inline-flex gap-1.5">
+                    <button
+                      type="button"
+                      class="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                      @click="handleCopyPickupImage(r)"
+                    >
+                      受取画像をコピー
+                    </button>
                     <button
                       type="button"
                       class="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"

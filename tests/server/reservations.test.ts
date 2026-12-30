@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PICKUP_CODE_PREFIX,
   RESERVATION_CODE_LENGTH,
   RESERVATION_CODE_PREFIX,
   computeMod10Weight3CheckDigit,
+  generatePickupCode,
   generateReservationCode,
   isForbiddenItemBarcodeId,
+  isValidPickupCode,
   isValidReservationCode,
 } from '../../server/services/reservationCode'
 import {
@@ -60,6 +63,12 @@ function createInMemoryReservationRepo(): ReservationRepository & {
     async existsByCode(code) {
       for (const r of records.values()) {
         if (r.reservationCode === code) return true
+      }
+      return false
+    },
+    async existsByPickupCode(code) {
+      for (const r of records.values()) {
+        if (r.pickupCode === code) return true
       }
       return false
     },
@@ -152,6 +161,31 @@ describe('取り置き機能 (Reservations) TDD テスト', () => {
         const code = generateReservationCode()
         expect(code).toMatch(/^2999\d{13}$/)
         expect(isValidReservationCode(code)).toBe(true)
+        generated.add(code)
+      }
+      expect(generated.size).toBe(30)
+    })
+
+    it('2998始まりの受け取り提示用バーコード（pickupCode）を検証・独立採番できる', () => {
+      expect(PICKUP_CODE_PREFIX).toBe('2998')
+
+      expect(computeMod10Weight3CheckDigit('2998000000000001')).toBe(5)
+      expect(isValidPickupCode('29980000000000015')).toBe(true)
+
+      expect(computeMod10Weight3CheckDigit('2998000000000002')).toBe(2)
+      expect(isValidPickupCode('29980000000000022')).toBe(true)
+
+      // 改ざん・桁不足・2999プレフィックス・英字混入を拒否
+      expect(isValidPickupCode('29980000000000016')).toBe(false)
+      expect(isValidPickupCode('2998000000000001')).toBe(false)
+      expect(isValidPickupCode('29990000000000012')).toBe(false)
+      expect(isValidPickupCode('299800000000000A5')).toBe(false)
+
+      const generated = new Set<string>()
+      for (let i = 0; i < 30; i++) {
+        const code = generatePickupCode()
+        expect(code).toMatch(/^2998\d{13}$/)
+        expect(isValidPickupCode(code)).toBe(true)
         generated.add(code)
       }
       expect(generated.size).toBe(30)
@@ -320,6 +354,8 @@ describe('取り置き機能 (Reservations) TDD テスト', () => {
       })
 
       expect(isValidReservationCode(created.reservationCode)).toBe(true)
+      expect(isValidPickupCode(created.pickupCode)).toBe(true)
+      expect(created.pickupCode.slice(4, 16)).not.toBe(created.reservationCode.slice(4, 16))
       expect(created.status).toBe('pending')
 
       const payloadOk = reservationFulfillPushSchema.safeParse({

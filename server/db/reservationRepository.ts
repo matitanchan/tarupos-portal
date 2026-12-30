@@ -23,6 +23,7 @@ function mapRow(
     storeId: row.storeId,
     eventId: row.eventId,
     reservationCode: row.reservationCode,
+    pickupCode: row.pickupCode,
     customerName: row.customerName,
     status: row.status === 'fulfilled' ? 'fulfilled' : 'pending',
     fulfilledAt: toIso(row.fulfilledAt),
@@ -127,6 +128,15 @@ export function createDrizzleReservationRepository(): ReservationRepository {
       return Boolean(row)
     },
 
+    async existsByPickupCode(code) {
+      const [row] = await db
+        .select({ id: reservations.id })
+        .from(reservations)
+        .where(eq(reservations.pickupCode, code))
+        .limit(1)
+      return Boolean(row)
+    },
+
     async insertReservation(record) {
       return await db.transaction(async (tx) => {
         const [inserted] = await tx
@@ -137,6 +147,7 @@ export function createDrizzleReservationRepository(): ReservationRepository {
             storeId: record.storeId,
             eventId: record.eventId,
             reservationCode: record.reservationCode,
+            pickupCode: record.pickupCode,
             customerName: record.customerName,
             status: record.status,
             fulfilledAt: record.fulfilledAt ? new Date(record.fulfilledAt) : null,
