@@ -119,6 +119,7 @@ const dateFrom = ref('')
 const dateTo = ref('')
 const activeTab = ref<'hourly' | 'item' | 'payment' | 'discount'>('hourly')
 const itemSalesMode = ref<'before' | 'after'>('before')
+const deptSalesMode = ref<'before' | 'after'>('before')
 const analytics = ref<AnalyticsData | null>(null)
 const isLoading = ref(false)
 const errorMessage = ref<string | null>(null)
@@ -143,7 +144,7 @@ const displayedItems = computed(() => {
 
 const displayedDepts = computed(() => {
   if (!analytics.value) return []
-  return itemSalesMode.value === 'after'
+  return deptSalesMode.value === 'after'
     ? analytics.value.byDeptDiscounted
     : analytics.value.byDept
 })
@@ -459,9 +460,24 @@ onMounted(async () => {
       <Card>
         <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
           <CardTitle class="text-base">部門（DEPT）別売上</CardTitle>
-          <Badge variant="outline" class="text-[11px]">
-            {{ itemSalesMode === 'after' ? '割引反映後' : '割引前(手動割引込)' }}
-          </Badge>
+          <div class="flex gap-1 rounded-md border bg-muted/40 p-0.5">
+            <Button
+              :variant="deptSalesMode === 'before' ? 'default' : 'ghost'"
+              size="sm"
+              class="h-7 px-2.5 text-xs"
+              @click="deptSalesMode = 'before'"
+            >
+              割引前(手動割引込)
+            </Button>
+            <Button
+              :variant="deptSalesMode === 'after' ? 'default' : 'ghost'"
+              size="sm"
+              class="h-7 px-2.5 text-xs"
+              @click="deptSalesMode = 'after'"
+            >
+              割引反映後
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
           <p v-if="displayedDepts.length === 0" class="text-sm text-muted-foreground">該当データなし</p>
