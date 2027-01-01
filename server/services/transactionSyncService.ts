@@ -254,17 +254,162 @@ export interface PaymentAnalyticsRow {
   sharePercent: number
 }
 
+export interface ManualDiscountRow {
+  transactionId: string
+  itemRowId: string
+  itemName: string
+  discountType: string | null
+  discountValue: number | null
+  discountAmount: number
+  createdAt: string
+}
+
+export interface GroupedDiscountRow {
+  name: string
+  count: number
+  totalAmount: number
+}
+
+export interface DiscountAnalyticsSection {
+  manual: ManualDiscountRow[]
+  bundle: GroupedDiscountRow[]
+  cashless: GroupedDiscountRow[]
+}
+
 export interface SalesAnalyticsResponse {
   summary: SalesAnalyticsSummary
   hourly: HourlyAnalyticsRow[]
   byItem: ItemAnalyticsRow[]
   byDept: DeptAnalyticsRow[]
+  byItemDiscounted: ItemAnalyticsRow[]
+  byDeptDiscounted: DeptAnalyticsRow[]
   byPayment: PaymentAnalyticsRow[]
+  discounts: DiscountAnalyticsSection
+}
+
+export function allocateDiscountProportionally(
+  bases: number[],
+  totalDiscount: number,
+): number[] {
+  const allocations = bases.map(() => 0)
+  if (bases.length === 0 || totalDiscount <= 0) {
+    return allocations
+  }
+
+  const sanitizedBases = bases.map(b => (Number.isFinite(b) && b > 0 ? b : 0))
+  const sum = sanitizedBases.reduce((s, b) => s + b, 0)
+  if (sum <= 0) {
+    return allocations
+  }
+
+  const target = Math.min(Math.floor(totalDiscount), sum)
+  if (target <= 0) {
+    return allocations
+  }
+
+  let allocatedSum = 0
+  for (let i = 0; i < sanitizedBases.length; i++) {
+    const alloc = Math.floor((target * sanitizedBases[i]!) / sum)
+    allocations[i] = alloc
+    allocatedSum += alloc
+  }
+
+  let remainder = target - allocatedSum
+  if (remainder > 0) {
+    const order = sanitizedBases
+      .map((base, idx) => ({ idx, remaining: base - allocations[idx]! }))
+      .sort((a, b) => b.remaining - a.remaining || a.idx - b.idx)
+
+    for (const entry of order) {
+      if (remainder <= 0) break
+      if (sanitizedBases[entry.idx]! - allocations[entry.idx]! > 0) {
+        allocations[entry.idx]! += 1
+        remainder -= 1
+      }
+    }
+  }
+
+  return allocations
+}
+
+export function computeItemManualDiscountAmount(
+  item: PersistedTransactionItemRecord,
+): number {
+  const discountType = item.discountType?.trim() ?? ''
+  const discountValue = item.discountAmount
+  if (!discountType || discountValue == null || !Number.isFinite(discountValue) || discountValue === 0) {
+    return 0
+  }
+  if (item.quantity <= 0) {
+    return 0
+  }
+
+  const unitBeforeTax = item.price
+  const unitTaxIncludedBefore =
+    item.isTaxIncluded || item.taxRate <= 0
+      ? unitBeforeTax
+      : unitBeforeTax + Math.floor(unitBeforeTax * (item.taxRate / 100))
+  const totalBeforeDiscount = unitTaxIncludedBefore * item.quantity
+  return Math.max(0, totalBeforeDiscount - item.itemTotalPrice)
+}
+
+function computeDiscountedItemTotals(
+  tx: PersistedTransactionRecord,
+  itemCashlessEligibleMap: Map<string, boolean>,
+): number[] {
+  const remaining = tx.items.map(i => Math.max(0, i.itemTotalPrice))
+  const discounts = tx.discounts ?? []
+  if (remaining.length === 0 || discounts.length === 0) {
+    return remaining
+  }
+
+  const bundleTotal = discounts
+    .filter(d => d.discountType === 'bundle' && d.amount > 0)
+    .reduce((s, d) => s + d.amount, 0)
+  if (bundleTotal > 0) {
+    const bundleAllocs = allocateDiscountProportionally(remaining, bundleTotal)
+    for (let i = 0; i < remaining.length; i++) {
+      remaining[i] = Math.max(0, remaining[i]! - bundleAllocs[i]!)
+    }
+  }
+
+  const cashlessTotal = discounts
+    .filter(d => d.discountType === 'cashless' && d.amount > 0)
+    .reduce((s, d) => s + d.amount, 0)
+  if (cashlessTotal > 0) {
+    let eligibleIndices = remaining
+      .map((amt, idx) => ({
+        idx,
+        amt,
+        eligible: itemCashlessEligibleMap.get(tx.items[idx]!.itemId) ?? true,
+      }))
+      .filter(e => e.amt > 0 && e.eligible)
+      .map(e => e.idx)
+
+    if (eligibleIndices.length === 0) {
+      eligibleIndices = remaining
+        .map((amt, idx) => ({ idx, amt }))
+        .filter(e => e.amt > 0)
+        .map(e => e.idx)
+    }
+
+    if (eligibleIndices.length > 0) {
+      const eligibleBases = eligibleIndices.map(idx => remaining[idx]!)
+      const cashlessAllocs = allocateDiscountProportionally(eligibleBases, cashlessTotal)
+      for (let i = 0; i < eligibleIndices.length; i++) {
+        const idx = eligibleIndices[i]!
+        remaining[idx] = Math.max(0, remaining[idx]! - cashlessAllocs[i]!)
+      }
+    }
+  }
+
+  return remaining
 }
 
 export function computeSalesAnalytics(
   records: PersistedTransactionRecord[],
   deptNameMap: Map<string, string>,
+  itemCashlessEligibleMap: Map<string, boolean> = new Map(),
 ): SalesAnalyticsResponse {
   const validSales = records.filter(tx => tx.type === 'sales' && tx.status === 'completed')
   const cancelledSales = records.filter(tx => tx.type === 'sales' && tx.status === 'cancelled')
@@ -281,7 +426,13 @@ export function computeSalesAnalytics(
 
   const itemMap = new Map<string, { itemId: string; name: string; deptId: string | null; quantity: number; sales: number }>()
   const deptMap = new Map<string, { deptId: string; quantity: number; sales: number }>()
+  const itemDiscountedMap = new Map<string, { itemId: string; name: string; deptId: string | null; quantity: number; sales: number }>()
+  const deptDiscountedMap = new Map<string, { deptId: string; quantity: number; sales: number }>()
   const paymentMap = new Map<string, { name: string; methodType: string; amount: number; count: number }>()
+
+  const manualDiscounts: ManualDiscountRow[] = []
+  const bundleDiscountMap = new Map<string, GroupedDiscountRow>()
+  const cashlessDiscountMap = new Map<string, GroupedDiscountRow>()
 
   let totalItemsSold = 0
 
@@ -290,7 +441,11 @@ export function computeSalesAnalytics(
     hRow.sales += tx.totalAmount
     hRow.transactionCount += 1
 
-    for (const item of tx.items) {
+    const discountedTotals = computeDiscountedItemTotals(tx, itemCashlessEligibleMap)
+
+    for (let i = 0; i < tx.items.length; i++) {
+      const item = tx.items[i]!
+      const discountedTotal = discountedTotals[i] ?? Math.max(0, item.itemTotalPrice)
       totalItemsSold += item.quantity
       hRow.itemCount += item.quantity
 
@@ -306,11 +461,55 @@ export function computeSalesAnalytics(
       curItem.sales += item.itemTotalPrice
       itemMap.set(itemKey, curItem)
 
+      const curItemDisc = itemDiscountedMap.get(itemKey) ?? {
+        itemId: item.itemId,
+        name: item.name,
+        deptId: item.dept,
+        quantity: 0,
+        sales: 0,
+      }
+      curItemDisc.quantity += item.quantity
+      curItemDisc.sales += discountedTotal
+      itemDiscountedMap.set(itemKey, curItemDisc)
+
       const deptKey = item.dept ?? '__none__'
       const curDept = deptMap.get(deptKey) ?? { deptId: deptKey, quantity: 0, sales: 0 }
       curDept.quantity += item.quantity
       curDept.sales += item.itemTotalPrice
       deptMap.set(deptKey, curDept)
+
+      const curDeptDisc = deptDiscountedMap.get(deptKey) ?? { deptId: deptKey, quantity: 0, sales: 0 }
+      curDeptDisc.quantity += item.quantity
+      curDeptDisc.sales += discountedTotal
+      deptDiscountedMap.set(deptKey, curDeptDisc)
+
+      const manualDiscountAmount = computeItemManualDiscountAmount(item)
+      if (manualDiscountAmount > 0) {
+        manualDiscounts.push({
+          transactionId: tx.transactionId,
+          itemRowId: item.id,
+          itemName: item.name,
+          discountType: item.discountType,
+          discountValue: item.discountAmount,
+          discountAmount: manualDiscountAmount,
+          createdAt: tx.createdAt,
+        })
+      }
+    }
+
+    for (const d of tx.discounts ?? []) {
+      if (d.amount <= 0) continue
+      if (d.discountType === 'bundle') {
+        const cur = bundleDiscountMap.get(d.name) ?? { name: d.name, count: 0, totalAmount: 0 }
+        cur.count += 1
+        cur.totalAmount += d.amount
+        bundleDiscountMap.set(d.name, cur)
+      } else if (d.discountType === 'cashless') {
+        const cur = cashlessDiscountMap.get(d.name) ?? { name: d.name, count: 0, totalAmount: 0 }
+        cur.count += 1
+        cur.totalAmount += d.amount
+        cashlessDiscountMap.set(d.name, cur)
+      }
     }
 
     // 決済方法別: payment と change（お釣りマイナス）を合算して正味額を算出
@@ -335,29 +534,44 @@ export function computeSalesAnalytics(
   }
 
   const itemTotalSales = Array.from(itemMap.values()).reduce((s, r) => s + r.sales, 0) || 1
+  const itemDiscountedTotalSales =
+    Array.from(itemDiscountedMap.values()).reduce((s, r) => s + r.sales, 0) || 1
   const paymentTotalAmount = Array.from(paymentMap.values()).reduce((s, r) => s + r.amount, 0) || 1
 
-  const byItem: ItemAnalyticsRow[] = Array.from(itemMap.values())
-    .map(r => ({
-      itemId: r.itemId,
-      name: r.name,
-      deptId: r.deptId,
-      deptName: r.deptId ? (deptNameMap.get(r.deptId) ?? '未設定') : '未設定',
-      quantity: r.quantity,
-      sales: r.sales,
-      sharePercent: Math.round((r.sales / itemTotalSales) * 1000) / 10,
-    }))
-    .sort((a, b) => b.sales - a.sales)
+  const mapItemRows = (
+    map: Map<string, { itemId: string; name: string; deptId: string | null; quantity: number; sales: number }>,
+    total: number,
+  ): ItemAnalyticsRow[] =>
+    Array.from(map.values())
+      .map(r => ({
+        itemId: r.itemId,
+        name: r.name,
+        deptId: r.deptId,
+        deptName: r.deptId ? (deptNameMap.get(r.deptId) ?? '未設定') : '未設定',
+        quantity: r.quantity,
+        sales: r.sales,
+        sharePercent: Math.round((r.sales / total) * 1000) / 10,
+      }))
+      .sort((a, b) => b.sales - a.sales)
 
-  const byDept: DeptAnalyticsRow[] = Array.from(deptMap.values())
-    .map(r => ({
-      deptId: r.deptId,
-      deptName: r.deptId === '__none__' ? '未設定' : (deptNameMap.get(r.deptId) ?? '未設定'),
-      quantity: r.quantity,
-      sales: r.sales,
-      sharePercent: Math.round((r.sales / itemTotalSales) * 1000) / 10,
-    }))
-    .sort((a, b) => b.sales - a.sales)
+  const mapDeptRows = (
+    map: Map<string, { deptId: string; quantity: number; sales: number }>,
+    total: number,
+  ): DeptAnalyticsRow[] =>
+    Array.from(map.values())
+      .map(r => ({
+        deptId: r.deptId,
+        deptName: r.deptId === '__none__' ? '未設定' : (deptNameMap.get(r.deptId) ?? '未設定'),
+        quantity: r.quantity,
+        sales: r.sales,
+        sharePercent: Math.round((r.sales / total) * 1000) / 10,
+      }))
+      .sort((a, b) => b.sales - a.sales)
+
+  const byItem = mapItemRows(itemMap, itemTotalSales)
+  const byDept = mapDeptRows(deptMap, itemTotalSales)
+  const byItemDiscounted = mapItemRows(itemDiscountedMap, itemDiscountedTotalSales)
+  const byDeptDiscounted = mapDeptRows(deptDiscountedMap, itemDiscountedTotalSales)
 
   const byPayment: PaymentAnalyticsRow[] = Array.from(paymentMap.values())
     .map(r => ({
@@ -368,6 +582,14 @@ export function computeSalesAnalytics(
       sharePercent: Math.round((r.amount / paymentTotalAmount) * 1000) / 10,
     }))
     .sort((a, b) => b.amount - a.amount)
+
+  manualDiscounts.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+  const bundleDiscounts = Array.from(bundleDiscountMap.values()).sort(
+    (a, b) => b.totalAmount - a.totalAmount,
+  )
+  const cashlessDiscounts = Array.from(cashlessDiscountMap.values()).sort(
+    (a, b) => b.totalAmount - a.totalAmount,
+  )
 
   return {
     summary: {
@@ -381,6 +603,13 @@ export function computeSalesAnalytics(
     hourly: Array.from(hourlyMap.values()),
     byItem,
     byDept,
+    byItemDiscounted,
+    byDeptDiscounted,
     byPayment,
+    discounts: {
+      manual: manualDiscounts,
+      bundle: bundleDiscounts,
+      cashless: cashlessDiscounts,
+    },
   }
 }

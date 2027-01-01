@@ -25,9 +25,10 @@ export default defineEventHandler(async (event) => {
     }
 
     const masterRepo = createDrizzleAccountMasterRepository()
-    const [allTx, depts] = await Promise.all([
+    const [allTx, depts, items] = await Promise.all([
       txRepo.listTransactionsByStore(authUser.userId, storeId),
       masterRepo.listActiveDepartmentsByUser(authUser.userId),
+      masterRepo.listActiveItemsByUser(authUser.userId),
     ])
 
     const filtered = filterPersistedTransactions(allTx, {
@@ -38,7 +39,8 @@ export default defineEventHandler(async (event) => {
     })
 
     const deptNameMap = new Map(depts.map(d => [d.id, d.name]))
-    return computeSalesAnalytics(filtered, deptNameMap)
+    const itemCashlessEligibleMap = new Map(items.map(i => [i.id, i.allowCashlessDiscount]))
+    return computeSalesAnalytics(filtered, deptNameMap, itemCashlessEligibleMap)
   } catch (err) {
     throw toH3Error(err)
   }
