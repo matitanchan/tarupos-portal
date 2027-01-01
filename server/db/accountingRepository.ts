@@ -17,7 +17,8 @@ import {
   PRESET_EXPENSE_CATEGORY_NAMES,
   calculateDeductibleAmount,
   computeInventorySummary,
-  computeInventoryTaxSummary,
+  computePeriodInventoryTaxSummary,
+  type PeriodInventoryTaxInput,
 } from '../services/accountingSchemas'
 import { ServiceError } from '../services/errors'
 
@@ -725,7 +726,16 @@ export async function deleteExternalSaleForUser(userId: string, id: string) {
 // 6. Inventory Summary (拠点別・商品別在庫サマリー)
 // =========================================================================
 
-export async function getInventorySummaryForUser(userId: string) {
+function toJstYmd(date: Date): string {
+  return new Date(date.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
+export async function getInventorySummaryForUser(
+  userId: string,
+  dateRange?: { dateFrom?: string; dateTo?: string },
+) {
+  const dateFrom = dateRange?.dateFrom
+  const dateTo = dateRange?.dateTo
   const db = getDb()
   const [locations, consignorRows, itemRows, purchaseRows, movementRows, extSales] =
     await Promise.all([
@@ -743,7 +753,10 @@ export async function getInventorySummaryForUser(userId: string) {
 
   // POS 本番取引（売上・完了のみ、取消除外）の商品別販売数量を集計
   const validTxs = await db
-    .select({ transactionId: transactions.transactionId })
+    .select({
+      transactionId: transactions.transactionId,
+      createdAt: transactions.createdAt,
+    })
     .from(transactions)
     .where(
       and(
@@ -753,16 +766,35 @@ export async function getInventorySummaryForUser(userId: string) {
       ),
     )
 
+  const txDateById = new Map<string, string>()
+  for (const t of validTxs) {
+    txDateById.set(t.transactionId, toJstYmd(t.createdAt))
+  }
+
   const posSoldByItemId = new Map<string, number>()
+  const priorPosSoldByItemId = new Map<string, number>()
+  const periodPosSoldByItemId = new Map<string, number>()
+
   if (validTxs.length > 0) {
     const txIds = validTxs.map(t => t.transactionId)
     const txItems = await db
-      .select({ itemId: transactionItems.itemId, quantity: transactionItems.quantity })
+      .select({
+        transactionId: transactionItems.transactionId,
+        itemId: transactionItems.itemId,
+        quantity: transactionItems.quantity,
+      })
       .from(transactionItems)
       .where(inArray(transactionItems.transactionId, txIds))
     for (const ti of txItems) {
       if (!ti.itemId) continue
       posSoldByItemId.set(ti.itemId, (posSoldByItemId.get(ti.itemId) ?? 0) + ti.quantity)
+
+      const txDate = txDateById.get(ti.transactionId) ?? ''
+      if (dateFrom && txDate < dateFrom) {
+        priorPosSoldByItemId.set(ti.itemId, (priorPosSoldByItemId.get(ti.itemId) ?? 0) + ti.quantity)
+      } else if (!dateTo || txDate <= dateTo) {
+        periodPosSoldByItemId.set(ti.itemId, (periodPosSoldByItemId.get(ti.itemId) ?? 0) + ti.quantity)
+      }
     }
   }
 
@@ -791,7 +823,64 @@ export async function getInventorySummaryForUser(userId: string) {
     externalSales: externalSaleFlat,
   })
 
-  const taxSummary = computeInventoryTaxSummary(rows)
+  // FIFO（先入先出法）による期間在庫由来経費＆家事消費の算出
+  const taxInputs: PeriodInventoryTaxInput[] = itemRows.map((item) => {
+    const lots = purchaseRows
+      .filter(p => p.itemId === item.id && (!dateTo || p.purchaseDate <= dateTo))
+      .map(p => ({
+        purchaseDate: p.purchaseDate,
+        createdAt: p.createdAt,
+        quantity: p.quantity,
+        totalCost: p.totalCost,
+      }))
+
+    let priorOut = priorPosSoldByItemId.get(item.id) ?? 0
+    const periodPosSold = periodPosSoldByItemId.get(item.id) ?? 0
+    let periodExtSold = 0
+    let periodSampled = 0
+    let periodDisposed = 0
+    let periodSelfConsumed = 0
+
+    for (const es of extSales) {
+      for (const line of es.items) {
+        if (line.itemId !== item.id) continue
+        if (dateFrom && es.saleDate < dateFrom) {
+          priorOut += line.quantity
+        } else if (!dateTo || es.saleDate <= dateTo) {
+          periodExtSold += line.quantity
+        }
+      }
+    }
+
+    for (const mv of movementRows) {
+      if (mv.itemId !== item.id) continue
+      if (mv.movementType !== 'sample' && mv.movementType !== 'disposal' && mv.movementType !== 'self_consumption') {
+        continue
+      }
+      if (dateFrom && mv.movementDate < dateFrom) {
+        priorOut += mv.quantity
+      } else if (!dateTo || mv.movementDate <= dateTo) {
+        if (mv.movementType === 'sample') periodSampled += mv.quantity
+        else if (mv.movementType === 'disposal') periodDisposed += mv.quantity
+        else if (mv.movementType === 'self_consumption') periodSelfConsumed += mv.quantity
+      }
+    }
+
+    return {
+      itemId: item.id,
+      itemName: item.name,
+      unitPrice: item.price ?? 0,
+      isConsignment: item.isConsignment,
+      lots,
+      priorOutQuantity: priorOut,
+      periodSoldAndSelfConsumedQuantity: periodPosSold + periodExtSold + periodSelfConsumed,
+      periodSampledQuantity: periodSampled,
+      periodDisposedQuantity: periodDisposed,
+      periodSelfConsumedQuantity: periodSelfConsumed,
+    }
+  })
+
+  const taxSummary = computePeriodInventoryTaxSummary(taxInputs)
   return { locations, rows, taxSummary }
 }
 

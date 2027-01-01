@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { getTodayJstDate } from '~/utils/dateTime'
+import {
+  getTodayJstDate,
+  resolvePeriodDateRange,
+  type PeriodPreset,
+} from '~/utils/dateTime'
 
 interface ExpenseCategory {
   id: string
@@ -100,6 +104,7 @@ const deductiblePreview = computed(() => {
 })
 
 // 電帳法検索フィルタ
+const periodPreset = ref<PeriodPreset>('all')
 const filter = reactive({
   dateFrom: '',
   dateTo: '',
@@ -108,6 +113,46 @@ const filter = reactive({
   payee: '',
   categoryId: 'all',
 })
+
+const activePeriodLabel = computed(() => {
+  if (periodPreset.value === 'all' && !filter.dateFrom && !filter.dateTo) return '全期間'
+  if (filter.dateFrom && filter.dateTo) return `${filter.dateFrom} 〜 ${filter.dateTo}`
+  if (filter.dateFrom) return `${filter.dateFrom} 以降`
+  if (filter.dateTo) return `${filter.dateTo} 以前`
+  return '全期間'
+})
+
+const loadInventorySummary = async () => {
+  try {
+    const query: Record<string, string> = {}
+    if (filter.dateFrom) query.dateFrom = filter.dateFrom
+    if (filter.dateTo) query.dateTo = filter.dateTo
+    const invRes = await $fetch<{ taxSummary?: InventoryTaxSummary }>(
+      '/api/inventory/summary',
+      { query },
+    )
+    if (invRes.taxSummary) {
+      inventoryTaxSummary.value = invRes.taxSummary
+    }
+  } catch (err: any) {
+    errorMessage.value = err?.data?.error?.message || '在庫由来経費の集計に失敗しました。'
+  }
+}
+
+const selectPeriodPreset = async (preset: PeriodPreset) => {
+  periodPreset.value = preset
+  if (preset !== 'custom') {
+    const range = resolvePeriodDateRange(preset)
+    filter.dateFrom = range.dateFrom
+    filter.dateTo = range.dateTo
+    await loadInventorySummary()
+  }
+}
+
+const applyCustomPeriod = async () => {
+  periodPreset.value = 'custom'
+  await loadInventorySummary()
+}
 
 const filteredExpenses = computed(() => {
   const kw = filter.payee.trim().toLowerCase()
@@ -148,10 +193,13 @@ const editingCategoryName = ref('')
 const loadAll = async () => {
   errorMessage.value = null
   try {
+    const query: Record<string, string> = {}
+    if (filter.dateFrom) query.dateFrom = filter.dateFrom
+    if (filter.dateTo) query.dateTo = filter.dateTo
     const [catRes, expRes, invRes] = await Promise.all([
       $fetch<{ categories: ExpenseCategory[] }>('/api/expense-categories'),
       $fetch<{ expenses: ExpenseRecord[] }>('/api/expenses'),
-      $fetch<{ taxSummary?: InventoryTaxSummary }>('/api/inventory/summary').catch(() => ({ taxSummary: undefined })),
+      $fetch<{ taxSummary?: InventoryTaxSummary }>('/api/inventory/summary', { query }).catch(() => ({ taxSummary: undefined })),
     ])
     categories.value = catRes.categories
     expenses.value = expRes.expenses
@@ -353,6 +401,72 @@ onMounted(loadAll)
       >
         経費区分管理
       </button>
+    </div>
+
+    <!-- 表示対象期間セレクタ -->
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs font-medium text-slate-600">表示対象期間:</span>
+        <div class="flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1">
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition"
+            :class="periodPreset === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+            @click="selectPeriodPreset('all')"
+          >
+            全期間
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition"
+            :class="periodPreset === 'thisYear' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+            @click="selectPeriodPreset('thisYear')"
+          >
+            今年
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition"
+            :class="periodPreset === 'lastYear' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+            @click="selectPeriodPreset('lastYear')"
+          >
+            昨年
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition"
+            :class="periodPreset === 'custom' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+            @click="selectPeriodPreset('custom')"
+          >
+            任意の期間
+          </button>
+        </div>
+        <div v-if="periodPreset === 'custom'" class="flex flex-wrap items-center gap-2">
+          <input
+            v-model="filter.dateFrom"
+            type="date"
+            class="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs"
+            @change="applyCustomPeriod"
+          />
+          <span class="text-xs text-slate-500">〜</span>
+          <input
+            v-model="filter.dateTo"
+            type="date"
+            class="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs"
+            @change="applyCustomPeriod"
+          />
+          <button
+            type="button"
+            class="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            @click="applyCustomPeriod"
+          >
+            適用
+          </button>
+        </div>
+      </div>
+      <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+        {{ activePeriodLabel }}
+      </span>
     </div>
 
     <!-- 統合 KPI サマリー（その他経費 + 売上原価/見本誌/廃棄損 + 事業主貸） -->

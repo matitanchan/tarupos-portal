@@ -52,18 +52,27 @@ export function getTodayJstDateString(nowMs = Date.now()): string {
   return jst.toISOString().slice(0, 10)
 }
 
+function isDateInRange(dateStr: string, dateFrom?: string, dateTo?: string): boolean {
+  if (!dateStr) return !dateFrom && !dateTo
+  if (dateFrom && dateStr < dateFrom) return false
+  if (dateTo && dateStr > dateTo) return false
+  return true
+}
+
 export function buildAccountProfitSummary(params: {
   allTransactions: PersistedTransactionRecord[]
   externalSalesTotal: number
   selfConsumptionIncome: number
   otherExpensesTotal: number
   inventoryExpensesTotal: number
+  dateFrom?: string
+  dateTo?: string
 }): AccountProfitSummary {
   let posSalesTotal = 0
   for (const tx of params.allTransactions) {
-    if (tx.type === 'sales' && tx.status === 'completed') {
-      posSalesTotal += tx.totalAmount
-    }
+    if (tx.type !== 'sales' || tx.status !== 'completed') continue
+    if (!isDateInRange(toJstDateString(tx.createdAt), params.dateFrom, params.dateTo)) continue
+    posSalesTotal += tx.totalAmount
   }
   const totalRevenue =
     posSalesTotal + params.externalSalesTotal + params.selfConsumptionIncome
@@ -87,6 +96,8 @@ export function buildStoreDashboardSummary(params: {
   eventsCount: number
   todayJstDate?: string
   profitSummary?: AccountProfitSummary
+  dateFrom?: string
+  dateTo?: string
 }): StoreDashboardSummary {
   const todayStr = params.todayJstDate ?? getTodayJstDateString()
 
@@ -98,25 +109,37 @@ export function buildStoreDashboardSummary(params: {
   let totalTxCount = 0
   let cancelledCount = 0
 
+  const periodTransactions: PersistedTransactionRecord[] = []
+
   for (const tx of params.transactions) {
+    const txDate = toJstDateString(tx.createdAt)
+    const inPeriod = isDateInRange(txDate, params.dateFrom, params.dateTo)
+    if (inPeriod) {
+      periodTransactions.push(tx)
+    }
+
     if (tx.type !== 'sales') continue
     if (tx.status === 'cancelled') {
-      cancelledCount += 1
+      if (inPeriod) {
+        cancelledCount += 1
+      }
       continue
     }
     if (tx.status !== 'completed') continue
 
-    totalSales += tx.totalAmount
-    totalTxCount += 1
+    if (inPeriod) {
+      totalSales += tx.totalAmount
+      totalTxCount += 1
+    }
 
-    if (toJstDateString(tx.createdAt) === todayStr) {
+    if (txDate === todayStr) {
       todaySales += tx.totalAmount
       todayTxCount += 1
       todayItemsSold += tx.items.reduce((sum, i) => sum + i.quantity, 0)
     }
   }
 
-  const recentTransactions = [...params.transactions]
+  const recentTransactions = [...periodTransactions]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 8)
     .map(tx => ({

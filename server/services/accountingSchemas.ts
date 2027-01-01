@@ -494,3 +494,147 @@ export function computeInventoryTaxSummary(rows: InventorySummaryRow[]): Invento
     totalSelfConsumptionIncome,
   }
 }
+
+export interface PurchaseLot {
+  purchaseDate?: string
+  createdAt?: string
+  quantity: number
+  totalCost: number
+}
+
+export interface PeriodInventoryTaxInput {
+  itemId: string
+  itemName: string
+  unitPrice: number
+  isConsignment: boolean
+  lots: PurchaseLot[]
+  priorOutQuantity: number
+  periodSoldAndSelfConsumedQuantity: number
+  periodSampledQuantity: number
+  periodDisposedQuantity: number
+  periodSelfConsumedQuantity: number
+}
+
+/**
+ * 先入先出法（FIFO）により、priorSkipped 個スキップした位置から count 個分の原価合計（整数円・切捨）を算出する。
+ * 入荷総数を超えた超過分は 0 円扱いとする。
+ */
+export function calculateFifoCostSlice(
+  lots: PurchaseLot[],
+  priorSkipped: number,
+  count: number,
+): number {
+  if (lots.length === 0 || count <= 0) return 0
+
+  let skip = Math.max(0, Math.floor(priorSkipped))
+  let remaining = Math.floor(count)
+  let totalCostExact = 0
+
+  for (const lot of lots) {
+    if (remaining <= 0) break
+    if (lot.quantity <= 0) continue
+
+    if (skip >= lot.quantity) {
+      skip -= lot.quantity
+      continue
+    }
+
+    const available = lot.quantity - skip
+    skip = 0
+    const take = Math.min(available, remaining)
+    totalCostExact += (take * Math.max(0, lot.totalCost)) / lot.quantity
+    remaining -= take
+  }
+
+  return Math.floor(totalCostExact)
+}
+
+/**
+ * 期間指定対応・FIFO（先入先出法）準拠の在庫由来経費＆家事消費（事業主貸）算出。
+ */
+export function computePeriodInventoryTaxSummary(
+  inputs: PeriodInventoryTaxInput[],
+): InventoryTaxSummary {
+  let totalCogs = 0
+  let totalSampleCost = 0
+  let totalDisposalCost = 0
+  let totalSelfConsumptionIncome = 0
+
+  const items: InventoryTaxItemRow[] = inputs.map((input) => {
+    const sortedLots = [...input.lots].sort((a, b) => {
+      const dateCmp = (a.purchaseDate ?? '').localeCompare(b.purchaseDate ?? '')
+      if (dateCmp !== 0) return dateCmp
+      return (a.createdAt ?? '').localeCompare(b.createdAt ?? '')
+    })
+    const totalPurchasedQuantity = sortedLots.reduce((s, l) => s + Math.max(0, l.quantity), 0)
+    const totalPurchaseCost = sortedLots.reduce((s, l) => s + Math.max(0, l.totalCost), 0)
+
+    if (input.isConsignment || totalPurchasedQuantity <= 0) {
+      return {
+        itemId: input.itemId,
+        itemName: input.itemName,
+        isConsignment: input.isConsignment,
+        unitPrice: input.unitPrice,
+        avgPurchaseUnitCost: 0,
+        soldAndSelfConsumedQuantity: 0,
+        cogsAmount: 0,
+        sampledQuantity: input.periodSampledQuantity,
+        sampleCostAmount: 0,
+        disposedQuantity: input.periodDisposedQuantity,
+        disposalCostAmount: 0,
+        selfConsumedQuantity: input.periodSelfConsumedQuantity,
+        selfConsumptionUnitPrice: 0,
+        selfConsumptionIncome: 0,
+      }
+    }
+
+    let cursor = Math.max(0, input.priorOutQuantity)
+    const soldQty = Math.max(0, input.periodSoldAndSelfConsumedQuantity)
+    const sampleQty = Math.max(0, input.periodSampledQuantity)
+    const disposalQty = Math.max(0, input.periodDisposedQuantity)
+    const selfConsumedQty = Math.max(0, input.periodSelfConsumedQuantity)
+
+    const cogsAmount = calculateFifoCostSlice(sortedLots, cursor, soldQty)
+    cursor += soldQty
+    const sampleCostAmount = calculateFifoCostSlice(sortedLots, cursor, sampleQty)
+    cursor += sampleQty
+    const disposalCostAmount = calculateFifoCostSlice(sortedLots, cursor, disposalQty)
+
+    const avgPurchaseUnitCost = Math.ceil(totalPurchaseCost / totalPurchasedQuantity)
+    const seventyPercentPrice = Math.ceil(input.unitPrice * 0.7)
+    const selfConsumptionUnitPrice = Math.max(avgPurchaseUnitCost, seventyPercentPrice)
+    const selfConsumptionIncome =
+      selfConsumedQty > 0 ? selfConsumptionUnitPrice * selfConsumedQty : 0
+
+    totalCogs += cogsAmount
+    totalSampleCost += sampleCostAmount
+    totalDisposalCost += disposalCostAmount
+    totalSelfConsumptionIncome += selfConsumptionIncome
+
+    return {
+      itemId: input.itemId,
+      itemName: input.itemName,
+      isConsignment: false,
+      unitPrice: input.unitPrice,
+      avgPurchaseUnitCost,
+      soldAndSelfConsumedQuantity: soldQty,
+      cogsAmount,
+      sampledQuantity: sampleQty,
+      sampleCostAmount,
+      disposedQuantity: disposalQty,
+      disposalCostAmount,
+      selfConsumedQuantity: selfConsumedQty,
+      selfConsumptionUnitPrice,
+      selfConsumptionIncome,
+    }
+  })
+
+  return {
+    items,
+    totalCogs,
+    totalSampleCost,
+    totalDisposalCost,
+    totalInventoryExpenses: totalCogs + totalSampleCost + totalDisposalCost,
+    totalSelfConsumptionIncome,
+  }
+}

@@ -132,6 +132,42 @@ export function assertValidUuid(value: string | undefined, fieldName: string): s
   return result.data
 }
 
+const DATE_YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/
+
+function parseStrictYmdDate(raw: unknown, fieldLabel: string): string | undefined {
+  if (raw == null || raw === '') return undefined
+  if (typeof raw !== 'string') {
+    throw new ServiceError('VALIDATION_ERROR', `${fieldLabel}の形式が不正です。`)
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (!DATE_YMD_REGEX.test(trimmed)) {
+    throw new ServiceError('VALIDATION_ERROR', `${fieldLabel}は YYYY-MM-DD 形式で指定してください。`)
+  }
+  const [y, m, d] = trimmed.split('-').map(Number)
+  const dt = new Date(Date.UTC(y!, m! - 1, d!))
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m! - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    throw new ServiceError('VALIDATION_ERROR', `${fieldLabel}に実在しない日付が指定されています。`)
+  }
+  return trimmed
+}
+
+export function parseOptionalDateRangeQuery(query: Record<string, unknown>): {
+  dateFrom?: string
+  dateTo?: string
+} {
+  const dateFrom = parseStrictYmdDate(query.dateFrom, '開始日')
+  const dateTo = parseStrictYmdDate(query.dateTo, '終了日')
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    throw new ServiceError('VALIDATION_ERROR', '開始日は終了日以前の日付を指定してください。')
+  }
+  return { dateFrom, dateTo }
+}
+
 export type SupportedImageMime = 'image/png' | 'image/jpeg' | 'image/webp'
 
 /**

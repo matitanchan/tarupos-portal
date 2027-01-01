@@ -12,7 +12,10 @@ import {
   buildStoreDashboardSummary,
 } from '../../../../services/dashboardService'
 import { ServiceError } from '../../../../services/errors'
-import { assertValidUuid } from '../../../../services/validationSchemas'
+import {
+  assertValidUuid,
+  parseOptionalDateRangeQuery,
+} from '../../../../services/validationSchemas'
 import { toH3Error } from '../../../../utils/httpError'
 import { requireAuthUser } from '../../../../utils/requireAuth'
 
@@ -21,6 +24,7 @@ export default defineEventHandler(async (event) => {
     const authUser = await requireAuthUser(event, { requireAdmin: true })
     const rawStoreId = getRouterParam(event, 'storeId')
     const storeId = rawStoreId === 'all' ? 'all' : assertValidUuid(rawStoreId, 'storeId')
+    const { dateFrom, dateTo } = parseOptionalDateRangeQuery(getQuery(event))
 
     const txRepo = createDrizzleTransactionRepository()
     if (storeId !== 'all') {
@@ -48,17 +52,26 @@ export default defineEventHandler(async (event) => {
           .where(eq(posTerminals.userId, authUser.userId)),
         listExternalSalesForUser(authUser.userId),
         listExpensesForUser(authUser.userId),
-        getInventorySummaryForUser(authUser.userId),
+        getInventorySummaryForUser(authUser.userId, { dateFrom, dateTo }),
       ])
 
-    const externalSalesTotal = extSales.reduce((acc, s) => acc + s.totalAmount, 0)
-    const otherExpensesTotal = allExpenses.reduce((acc, e) => acc + e.deductibleAmount, 0)
+    const inRange = (d: string) =>
+      (!dateFrom || d >= dateFrom) && (!dateTo || d <= dateTo)
+
+    const externalSalesTotal = extSales
+      .filter(s => inRange(s.saleDate))
+      .reduce((acc, s) => acc + s.totalAmount, 0)
+    const otherExpensesTotal = allExpenses
+      .filter(e => inRange(e.paymentDate))
+      .reduce((acc, e) => acc + e.deductibleAmount, 0)
     const profitSummary = buildAccountProfitSummary({
       allTransactions: accountAllTx ?? allTx,
       externalSalesTotal,
       selfConsumptionIncome: invSummary.taxSummary.totalSelfConsumptionIncome,
       otherExpensesTotal,
       inventoryExpensesTotal: invSummary.taxSummary.totalInventoryExpenses,
+      dateFrom,
+      dateTo,
     })
 
     return buildStoreDashboardSummary({
@@ -66,6 +79,8 @@ export default defineEventHandler(async (event) => {
       terminalsCount: userTerminals.length,
       eventsCount: storeEvents.length,
       profitSummary,
+      dateFrom,
+      dateTo,
     })
   } catch (err) {
     throw toH3Error(err)

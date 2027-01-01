@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { formatYen } from '~/utils/analytics'
-import { formatJstDateTime } from '~/utils/dateTime'
+import {
+  formatJstDateTime,
+  resolvePeriodDateRange,
+  type PeriodPreset,
+} from '~/utils/dateTime'
 import { resolveTransactionEmployeeName } from '~/utils/masterFormHelpers'
 
 interface DashboardData {
@@ -59,8 +64,31 @@ const { selectedStoreId, refreshLiveStores } = usePortalSession()
 const dashboard = ref<DashboardData | null>(null)
 const employees = ref<EmployeeItem[]>([])
 const terminals = ref<TerminalItem[]>([])
+const periodPreset = ref<PeriodPreset>('all')
+const customDateFrom = ref('')
+const customDateTo = ref('')
 const isLoading = ref(false)
 const errorMessage = ref<string | null>(null)
+
+const activePeriodRange = computed(() =>
+  resolvePeriodDateRange(periodPreset.value, customDateFrom.value, customDateTo.value),
+)
+
+const periodLabel = computed(() => {
+  const { dateFrom, dateTo } = activePeriodRange.value
+  if (periodPreset.value === 'all') return '全期間'
+  if (dateFrom && dateTo) return `${dateFrom} 〜 ${dateTo}`
+  if (dateFrom) return `${dateFrom} 以降`
+  if (dateTo) return `${dateTo} 以前`
+  return '全期間'
+})
+
+const selectPeriodPreset = (preset: PeriodPreset) => {
+  periodPreset.value = preset
+  if (preset !== 'custom') {
+    loadDashboard()
+  }
+}
 
 const employeeNameById = (id: string) =>
   resolveTransactionEmployeeName(id, employees.value)
@@ -82,8 +110,13 @@ const loadDashboard = async () => {
   isLoading.value = true
   errorMessage.value = null
   try {
+    const query: Record<string, string> = {}
+    const { dateFrom, dateTo } = activePeriodRange.value
+    if (dateFrom) query.dateFrom = dateFrom
+    if (dateTo) query.dateTo = dateTo
     dashboard.value = await $fetch<DashboardData>(
       `/api/stores/${selectedStoreId.value}/dashboard`,
+      { query },
     )
   } catch (err: any) {
     errorMessage.value = err?.data?.error?.message || 'ダッシュボード情報の取得に失敗しました。'
@@ -125,6 +158,60 @@ onMounted(async () => {
         更新
       </Button>
     </div>
+
+    <!-- 表示対象期間セレクタ -->
+    <Card>
+      <CardContent class="pt-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-medium text-muted-foreground">表示対象期間:</span>
+            <div class="flex flex-wrap gap-1 rounded-lg border bg-muted/40 p-1">
+              <Button
+                :variant="periodPreset === 'all' ? 'default' : 'ghost'"
+                size="sm"
+                class="h-7 px-2.5 text-xs"
+                @click="selectPeriodPreset('all')"
+              >
+                全期間
+              </Button>
+              <Button
+                :variant="periodPreset === 'thisYear' ? 'default' : 'ghost'"
+                size="sm"
+                class="h-7 px-2.5 text-xs"
+                @click="selectPeriodPreset('thisYear')"
+              >
+                今年
+              </Button>
+              <Button
+                :variant="periodPreset === 'lastYear' ? 'default' : 'ghost'"
+                size="sm"
+                class="h-7 px-2.5 text-xs"
+                @click="selectPeriodPreset('lastYear')"
+              >
+                昨年
+              </Button>
+              <Button
+                :variant="periodPreset === 'custom' ? 'default' : 'ghost'"
+                size="sm"
+                class="h-7 px-2.5 text-xs"
+                @click="selectPeriodPreset('custom')"
+              >
+                任意の期間
+              </Button>
+            </div>
+            <div v-if="periodPreset === 'custom'" class="flex flex-wrap items-center gap-2">
+              <Input v-model="customDateFrom" type="date" class="h-8 w-auto text-xs" @change="loadDashboard" />
+              <span class="text-xs text-muted-foreground">〜</span>
+              <Input v-model="customDateTo" type="date" class="h-8 w-auto text-xs" @change="loadDashboard" />
+              <Button size="sm" variant="outline" class="h-8 text-xs" @click="loadDashboard">
+                適用
+              </Button>
+            </div>
+          </div>
+          <Badge variant="outline" class="text-[11px]">{{ periodLabel }}</Badge>
+        </div>
+      </CardContent>
+    </Card>
 
     <Alert v-if="errorMessage" variant="destructive">
       <AlertDescription class="text-xs">{{ errorMessage }}</AlertDescription>
@@ -226,12 +313,12 @@ onMounted(async () => {
       <KpiCard label="登録済み POS 端末" :value="`${dashboard.counts.terminals} 台`" />
     </div>
 
-    <!-- 累計サマリー ＆ クイックリンク -->
+    <!-- 期間サマリー ＆ クイックリンク -->
     <div v-if="dashboard" class="grid gap-4 sm:grid-cols-3">
-      <KpiCard label="累計売上（税込）" :value="formatYen(dashboard.total.sales)" :hint="`${dashboard.total.transactionCount} 件`" />
+      <KpiCard :label="periodPreset === 'all' ? '累計売上（税込）' : '期間売上（税込）'" :value="formatYen(dashboard.total.sales)" :hint="`${dashboard.total.transactionCount} 件`" />
       <KpiCard label="登録イベント数" :value="`${dashboard.counts.events} 件`" />
       <KpiCard
-        label="累計取消済み件数"
+        :label="periodPreset === 'all' ? '累計取消済み件数' : '期間取消済み件数'"
         :value="`${dashboard.total.cancelledCount} 件`"
         :tone="dashboard.total.cancelledCount > 0 ? 'warning' : 'default'"
       />
