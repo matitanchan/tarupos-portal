@@ -353,26 +353,62 @@ export function computeItemManualDiscountAmount(
   return Math.max(0, totalBeforeDiscount - item.itemTotalPrice)
 }
 
+export interface BundleRuleTarget {
+  itemIds: Set<string>
+  deptIds: Set<string>
+}
+
 function computeDiscountedItemTotals(
   tx: PersistedTransactionRecord,
   itemCashlessEligibleMap: Map<string, boolean>,
+  bundleRuleTargetsMap: Map<string, BundleRuleTarget>,
 ): number[] {
+  // 1. 個品値引き（手動値引き）は itemTotalPrice に反映済みのため、そのまま初期値として開始
   const remaining = tx.items.map(i => Math.max(0, i.itemTotalPrice))
   const discounts = tx.discounts ?? []
   if (remaining.length === 0 || discounts.length === 0) {
     return remaining
   }
 
-  const bundleTotal = discounts
-    .filter(d => d.discountType === 'bundle' && d.amount > 0)
-    .reduce((s, d) => s + d.amount, 0)
-  if (bundleTotal > 0) {
-    const bundleAllocs = allocateDiscountProportionally(remaining, bundleTotal)
-    for (let i = 0; i < remaining.length; i++) {
-      remaining[i] = Math.max(0, remaining[i]! - bundleAllocs[i]!)
+  // 2. セット割（バンドル割引）: 該当ルールの対象商品・対象部門のみから金額比で按分して引く
+  const bundleDiscounts = discounts.filter(d => d.discountType === 'bundle' && d.amount > 0)
+  for (const d of bundleDiscounts) {
+    const ruleTarget =
+      bundleRuleTargetsMap.get(`${tx.storeId}:${d.name}`) ??
+      bundleRuleTargetsMap.get(d.name)
+
+    let targetIndices: number[] = []
+    if (ruleTarget) {
+      targetIndices = remaining
+        .map((amt, idx) => {
+          const item = tx.items[idx]!
+          const matched =
+            ruleTarget.itemIds.has(item.itemId) ||
+            (item.dept != null && ruleTarget.deptIds.has(item.dept))
+          return { idx, amt, matched }
+        })
+        .filter(e => e.amt > 0 && e.matched)
+        .map(e => e.idx)
+    }
+
+    if (targetIndices.length === 0) {
+      targetIndices = remaining
+        .map((amt, idx) => ({ idx, amt }))
+        .filter(e => e.amt > 0)
+        .map(e => e.idx)
+    }
+
+    if (targetIndices.length > 0) {
+      const targetBases = targetIndices.map(idx => remaining[idx]!)
+      const bundleAllocs = allocateDiscountProportionally(targetBases, d.amount)
+      for (let i = 0; i < targetIndices.length; i++) {
+        const idx = targetIndices[i]!
+        remaining[idx] = Math.max(0, remaining[idx]! - bundleAllocs[i]!)
+      }
     }
   }
 
+  // 3. キャッシュレス値引き: 上記適用後の残額を使って、会計内のキャッシュレス対象商品から按分する
   const cashlessTotal = discounts
     .filter(d => d.discountType === 'cashless' && d.amount > 0)
     .reduce((s, d) => s + d.amount, 0)
@@ -410,6 +446,7 @@ export function computeSalesAnalytics(
   records: PersistedTransactionRecord[],
   deptNameMap: Map<string, string>,
   itemCashlessEligibleMap: Map<string, boolean> = new Map(),
+  bundleRuleTargetsMap: Map<string, BundleRuleTarget> = new Map(),
 ): SalesAnalyticsResponse {
   const validSales = records.filter(tx => tx.type === 'sales' && tx.status === 'completed')
   const cancelledSales = records.filter(tx => tx.type === 'sales' && tx.status === 'cancelled')
@@ -441,7 +478,11 @@ export function computeSalesAnalytics(
     hRow.sales += tx.totalAmount
     hRow.transactionCount += 1
 
-    const discountedTotals = computeDiscountedItemTotals(tx, itemCashlessEligibleMap)
+    const discountedTotals = computeDiscountedItemTotals(
+      tx,
+      itemCashlessEligibleMap,
+      bundleRuleTargetsMap,
+    )
 
     for (let i = 0; i < tx.items.length; i++) {
       const item = tx.items[i]!

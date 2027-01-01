@@ -1,9 +1,13 @@
-import { createDrizzleAccountMasterRepository } from '../../../../db/masterRepositories'
+import {
+  createDrizzleAccountMasterRepository,
+  createDrizzleStoreMasterRepository,
+} from '../../../../db/masterRepositories'
 import { createDrizzleTransactionRepository } from '../../../../db/transactionRepository'
 import { ServiceError } from '../../../../services/errors'
 import {
   computeSalesAnalytics,
   filterPersistedTransactions,
+  type BundleRuleTarget,
 } from '../../../../services/transactionSyncService'
 import { assertValidUuid } from '../../../../services/validationSchemas'
 import { toH3Error } from '../../../../utils/httpError'
@@ -25,6 +29,7 @@ export default defineEventHandler(async (event) => {
     }
 
     const masterRepo = createDrizzleAccountMasterRepository()
+    const storeMasterRepo = createDrizzleStoreMasterRepository()
     const [allTx, depts, items] = await Promise.all([
       txRepo.listTransactionsByStore(authUser.userId, storeId),
       masterRepo.listActiveDepartmentsByUser(authUser.userId),
@@ -38,9 +43,34 @@ export default defineEventHandler(async (event) => {
       registerId: typeof query.registerId === 'string' ? query.registerId : undefined,
     })
 
+    const targetStoreIds =
+      storeId === 'all'
+        ? Array.from(new Set(filtered.map(tx => tx.storeId)))
+        : [storeId]
+
+    const bundleRuleLists = await Promise.all(
+      targetStoreIds.map(sid => storeMasterRepo.listActiveBundleRulesByStore(authUser.userId, sid)),
+    )
+
+    const bundleRuleTargetsMap = new Map<string, BundleRuleTarget>()
+    for (const rules of bundleRuleLists) {
+      for (const rule of rules) {
+        const itemIds = new Set<string>()
+        const deptIds = new Set<string>()
+        for (const cond of rule.items) {
+          if (cond.targetType === 'item') {
+            itemIds.add(cond.targetId)
+          } else if (cond.targetType === 'dept') {
+            deptIds.add(cond.targetId)
+          }
+        }
+        bundleRuleTargetsMap.set(`${rule.storeId}:${rule.name}`, { itemIds, deptIds })
+      }
+    }
+
     const deptNameMap = new Map(depts.map(d => [d.id, d.name]))
     const itemCashlessEligibleMap = new Map(items.map(i => [i.id, i.allowCashlessDiscount]))
-    return computeSalesAnalytics(filtered, deptNameMap, itemCashlessEligibleMap)
+    return computeSalesAnalytics(filtered, deptNameMap, itemCashlessEligibleMap, bundleRuleTargetsMap)
   } catch (err) {
     throw toH3Error(err)
   }

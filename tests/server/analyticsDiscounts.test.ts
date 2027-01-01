@@ -296,6 +296,221 @@ describe('売上分析：割引按分・割引情報一覧 TDD テスト', () =>
       expect(result.byItemDiscounted.find(r => r.itemId === 'item-a')?.sales).toBe(900)
       expect(result.byItemDiscounted.find(r => r.itemId === 'item-b')?.sales).toBe(900)
     })
+
+    it('セット割は対象商品・対象部門のみから按分し、個品値引き後の残額でキャッシュレス按分する', () => {
+      const tx = makeTx({
+        transactionId: 'tx-bundle-target',
+        totalAmount: 2150,
+        subtotalAmount: 2700,
+        items: [
+          {
+            id: 'r1',
+            itemId: 'book-1',
+            barcodeId: null,
+            name: '新刊1',
+            price: 1000,
+            quantity: 1,
+            taxRate: 0,
+            taxName: null,
+            taxSymbol: null,
+            isTaxIncluded: true,
+            discountType: 'subtract',
+            discountAmount: 200, // 個品値引き後 800円
+            itemTotalPrice: 800,
+            dept: DEPT_BOOK,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+          {
+            id: 'r2',
+            itemId: 'book-2',
+            barcodeId: null,
+            name: '既刊2',
+            price: 400,
+            quantity: 1,
+            taxRate: 0,
+            taxName: null,
+            taxSymbol: null,
+            isTaxIncluded: true,
+            discountType: null,
+            discountAmount: null,
+            itemTotalPrice: 400,
+            dept: DEPT_BOOK,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+          {
+            id: 'r3',
+            itemId: 'goods-1',
+            barcodeId: null,
+            name: 'グッズ1（セット割対象外・キャッシュレス対象）',
+            price: 1000,
+            quantity: 1,
+            taxRate: 0,
+            taxName: null,
+            taxSymbol: null,
+            isTaxIncluded: true,
+            discountType: null,
+            discountAmount: null,
+            itemTotalPrice: 1000,
+            dept: DEPT_GOODS,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+          {
+            id: 'r4',
+            itemId: 'goods-2',
+            barcodeId: null,
+            name: 'グッズ2（両方対象外）',
+            price: 500,
+            quantity: 1,
+            taxRate: 0,
+            taxName: null,
+            taxSymbol: null,
+            isTaxIncluded: true,
+            discountType: null,
+            discountAmount: null,
+            itemTotalPrice: 500,
+            dept: DEPT_GOODS,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+        ],
+        discounts: [
+          {
+            id: 'd-bundle',
+            discountType: 'bundle',
+            name: '同人誌セット割',
+            // 対象は DEPT_BOOK（book-1: 800円, book-2: 400円 → 計1200円）
+            // 300円を 800:400 = 2:1 で按分 → book-1 -200 (残600), book-2 -100 (残300)
+            amount: 300,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+          {
+            id: 'd-cashless',
+            discountType: 'cashless',
+            name: 'キャッシュレス割引',
+            // キャッシュレス対象は book-1 (残600), goods-1 (残1000) → 計1600円
+            // 160円を 600:1000 で按分 → book-1 -60 (残540), goods-1 -100 (残900)
+            amount: 160,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+        ],
+      })
+
+      const cashlessEligibleMap = new Map([
+        ['book-1', true],
+        ['book-2', false],
+        ['goods-1', true],
+        ['goods-2', false],
+      ])
+
+      const bundleRuleTargets = new Map([
+        [
+          `${STORE_A}:同人誌セット割`,
+          {
+            itemIds: new Set<string>(),
+            deptIds: new Set<string>([DEPT_BOOK]),
+          },
+        ],
+      ])
+
+      const result = computeSalesAnalytics(
+        [tx],
+        deptNameMap,
+        cashlessEligibleMap,
+        bundleRuleTargets,
+      )
+
+      expect(result.byItemDiscounted.find(r => r.itemId === 'book-1')?.sales).toBe(540)
+      expect(result.byItemDiscounted.find(r => r.itemId === 'book-2')?.sales).toBe(300)
+      expect(result.byItemDiscounted.find(r => r.itemId === 'goods-1')?.sales).toBe(900)
+      expect(result.byItemDiscounted.find(r => r.itemId === 'goods-2')?.sales).toBe(500)
+
+      // 部門別売上も一致
+      expect(result.byDeptDiscounted.find(r => r.deptId === DEPT_BOOK)?.sales).toBe(840)
+      expect(result.byDeptDiscounted.find(r => r.deptId === DEPT_GOODS)?.sales).toBe(1400)
+    })
+
+    it('セット割が商品ID指定の場合も対象商品のみから按分する', () => {
+      const tx = makeTx({
+        transactionId: 'tx-bundle-item',
+        items: [
+          {
+            id: 'r1',
+            itemId: 'target-1',
+            barcodeId: null,
+            name: '対象1',
+            price: 600,
+            quantity: 1,
+            taxRate: 0,
+            taxName: null,
+            taxSymbol: null,
+            isTaxIncluded: true,
+            discountType: null,
+            discountAmount: null,
+            itemTotalPrice: 600,
+            dept: DEPT_BOOK,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+          {
+            id: 'r2',
+            itemId: 'target-2',
+            barcodeId: null,
+            name: '対象2',
+            price: 400,
+            quantity: 1,
+            taxRate: 0,
+            taxName: null,
+            taxSymbol: null,
+            isTaxIncluded: true,
+            discountType: null,
+            discountAmount: null,
+            itemTotalPrice: 400,
+            dept: DEPT_BOOK,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+          {
+            id: 'r3',
+            itemId: 'other-1',
+            barcodeId: null,
+            name: '対象外',
+            price: 1000,
+            quantity: 1,
+            taxRate: 0,
+            taxName: null,
+            taxSymbol: null,
+            isTaxIncluded: true,
+            discountType: null,
+            discountAmount: null,
+            itemTotalPrice: 1000,
+            dept: DEPT_BOOK,
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+        ],
+        discounts: [
+          {
+            id: 'd-bundle',
+            discountType: 'bundle',
+            name: '特定2点割',
+            amount: 200, // 600:400 → -120, -80
+            createdAt: '2026-12-28T02:00:00.000Z',
+          },
+        ],
+      })
+
+      const bundleRuleTargets = new Map([
+        [
+          `${STORE_A}:特定2点割`,
+          {
+            itemIds: new Set<string>(['target-1', 'target-2']),
+            deptIds: new Set<string>(),
+          },
+        ],
+      ])
+
+      const result = computeSalesAnalytics([tx], deptNameMap, new Map(), bundleRuleTargets)
+
+      expect(result.byItemDiscounted.find(r => r.itemId === 'target-1')?.sales).toBe(480)
+      expect(result.byItemDiscounted.find(r => r.itemId === 'target-2')?.sales).toBe(320)
+      expect(result.byItemDiscounted.find(r => r.itemId === 'other-1')?.sales).toBe(1000)
+    })
   })
 
   describe('computeSalesAnalytics - 値引き情報一覧（手動・設定・キャッシュレス）', () => {
