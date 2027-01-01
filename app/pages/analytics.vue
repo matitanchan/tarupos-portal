@@ -206,14 +206,15 @@ const openTransactionModal = async (transactionId: string) => {
   try {
     const res = await $fetch<{ transactions: TransactionRow[] }>(
       `/api/stores/${selectedStoreId.value}/transactions`,
-      { query: { q: transactionId } },
+      { query: { q: transactionId, status: 'completed' } },
     )
+    const activeTransactions = res.transactions.filter(t => t.status !== 'cancelled')
     const nextCache = new Map(txCache.value)
-    for (const tx of res.transactions) {
+    for (const tx of activeTransactions) {
       nextCache.set(tx.transactionId, tx)
     }
     txCache.value = nextCache
-    const found = res.transactions.find(t => t.transactionId === transactionId) ?? null
+    const found = activeTransactions.find(t => t.transactionId === transactionId) ?? null
     if (!found) {
       txModalError.value = '対象の取引データが見つかりませんでした。'
     }
@@ -648,7 +649,11 @@ onMounted(async () => {
             <div>
               <h3 class="mb-2 font-semibold">決済内訳（{{ selectedTx.payments.length }} 件）</h3>
               <div class="divide-y">
-                <div v-for="p in selectedTx.payments" :key="p.id" class="flex items-center justify-between py-1.5">
+                <div
+                  v-for="p in selectedTx.payments.filter(p => p.status !== 'cancelled')"
+                  :key="p.id"
+                  class="flex items-center justify-between py-1.5"
+                >
                   <div class="flex items-center gap-1.5">
                     <p class="font-medium">{{ p.name }}</p>
                     <Badge v-if="paymentNoteLabel(p)" variant="outline" class="text-[10px]">
